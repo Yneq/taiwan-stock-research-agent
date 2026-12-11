@@ -30,6 +30,11 @@ class ClosedSession:
         raise RuntimeError()
 
 
+class TimedOutSession:
+    async def call_tool(self, name: str, arguments: dict) -> object:
+        raise httpx.ReadTimeout("stale MCP stream")
+
+
 @pytest.mark.asyncio
 async def test_calls_snapshot_mcp_tool_and_parses_structured_result() -> None:
     session = FakeMcpSession(
@@ -147,6 +152,33 @@ async def test_reconnects_once_after_closed_mcp_transport(monkeypatch) -> None:
     assert result["currentPrice"] == 4625
     assert len(reset_calls) == 1
     assert recovered.calls == [("get_stock_snapshot", {"stockCode": "2454"})]
+
+
+@pytest.mark.asyncio
+async def test_reconnects_once_after_mcp_timeout(monkeypatch) -> None:
+    recovered = FakeMcpSession(
+        SimpleNamespace(
+            isError=False,
+            structuredContent={"stockCode": "2330", "currentPrice": 2010},
+            content=[],
+        )
+    )
+    client = StockTrackerClient("https://stock.example", "secret")
+    stale = TimedOutSession()
+    client._session = stale
+    reset_calls = []
+
+    async def reset(session):
+        reset_calls.append(session)
+        client._session = recovered
+
+    monkeypatch.setattr(client, "_reset_session", reset)
+
+    result = await client.get_snapshot("2330")
+
+    assert result["currentPrice"] == 2010
+    assert reset_calls == [stale]
+    assert recovered.calls == [("get_stock_snapshot", {"stockCode": "2330"})]
 
 
 @pytest.mark.asyncio

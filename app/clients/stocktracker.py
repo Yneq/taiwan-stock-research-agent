@@ -11,6 +11,7 @@ from app.progress import measured
 
 
 logger = logging.getLogger(__name__)
+MCP_CALL_TIMEOUT_SECONDS = 15.0
 
 
 class StockTrackerError(RuntimeError):
@@ -89,6 +90,11 @@ class StockTrackerClient:
                 result = await session.call_tool(name, arguments)
                 break
             except httpx.TimeoutException as exc:
+                if self._owns_session:
+                    await self._reset_session(session)
+                    if attempt == 0:
+                        logger.warning("StockTracker MCP call timed out; reconnecting once")
+                        continue
                 raise StockTrackerError("StockTracker MCP request timed out") from exc
             except Exception as exc:
                 if attempt == 0 and self._owns_session:
@@ -129,7 +135,9 @@ class StockTrackerClient:
                 http_client = await self._exit_stack.enter_async_context(
                     httpx.AsyncClient(
                         headers={"X-Agent-Key": self._api_key},
-                        timeout=self._timeout_seconds,
+                        # Readiness may legitimately take longer during a cold start,
+                        # but one stale MCP stream must not stall every ticker request.
+                        timeout=min(self._timeout_seconds, MCP_CALL_TIMEOUT_SECONDS),
                     )
                 )
                 read_stream, write_stream, _ = await self._exit_stack.enter_async_context(
